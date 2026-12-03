@@ -249,8 +249,13 @@ export function instrumentPageLoad(c: Client): void {
   c.store.current().span = tx;
 
   const vitals: Record<string, number> = {};
+  const observers: [PerformanceObserver, (entries: PerformanceEntry[]) => void][] = [];
   const observe = (type: string, cb: (entries: PerformanceEntry[]) => void) => {
-    try { new PerformanceObserver((l) => cb(l.getEntries())).observe({ type, buffered: true } as PerformanceObserverInit); } catch { /* unsupported */ }
+    try {
+      const o = new PerformanceObserver((l) => cb(l.getEntries()));
+      o.observe({ type, buffered: true } as PerformanceObserverInit);
+      observers.push([o, cb]);
+    } catch { /* unsupported */ }
   };
   observe("paint", (es) => { for (const e of es) if (e.name === "first-contentful-paint") vitals.fcp = e.startTime; });
   observe("largest-contentful-paint", (es) => { const e = es[es.length - 1]; if (e) vitals.lcp = e.startTime; });
@@ -260,6 +265,10 @@ export function instrumentPageLoad(c: Client): void {
 
   const finish = () => {
     if (tx.endTimestamp !== undefined) return;
+    // entries the observers haven't been handed yet (a route change can end the page load early)
+    for (const [o, cb] of observers) {
+      try { cb(o.takeRecords()); o.disconnect(); } catch { /* ignore */ }
+    }
     const n = (performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined) || nav;
     if (n) {
       const phase = (op: string, name: string, s: number, e: number) => {
@@ -274,7 +283,7 @@ export function instrumentPageLoad(c: Client): void {
       phase("browser", "response", n.responseStart, n.responseEnd);
       phase("browser", "dom", n.responseEnd, n.domContentLoadedEventEnd);
       phase("browser", "load", n.domContentLoadedEventEnd, n.loadEventEnd);
-      tx.setData("ttfb_ms", Math.round(n.responseStart));
+      if (n.responseStart > 0) tx.setMeasurement("ttfb", Math.round(n.responseStart));
     }
     for (const r of (performance.getEntriesByType?.("resource") || []).slice(0, 100) as PerformanceResourceTiming[]) {
       if (r.startTime > performance.now()) continue;
@@ -283,17 +292,55 @@ export function instrumentPageLoad(c: Client): void {
       if (r.transferSize) span.setData("http.response_transfer_size", r.transferSize);
       span.end(origin + r.responseEnd / 1000);
     }
-    for (const [k, v] of Object.entries(vitals)) tx.setData(`web_vital.${k}`, k === "cls" ? Math.round(v * 1000) / 1000 : Math.round(v));
+    for (const [k, v] of Object.entries(vitals)) tx.setMeasurement(k, k === "cls" ? Math.round(v * 10000) / 10000 : Math.round(v), k === "cls" ? "" : "millisecond");
     tx.end(n?.loadEventEnd ? origin + n.loadEventEnd / 1000 : now());
     finishPageLoad = undefined;
     if (c.store.current().span === tx) c.store.current().span = undefined;
   };
   finishPageLoad = finish;
+  trackINP(c, tx.traceId);
   // Wait a moment after load so LCP and layout shifts settle; also end if the page is hidden first.
   const afterLoad = () => setTimeout(finish, 1000);
   if (document.readyState === "complete") afterLoad();
   else addEventListener("load", afterLoad, { once: true });
   addEventListener("pagehide", finish, { once: true });
+}
+
+/**
+ * Interaction to Next Paint: how long the page took to respond to the slowest click, tap or key press
+ * (the 98th percentile once there are 50 or more). It is only known when the visitor leaves, so it is
+ * sent then, as a span for the page, and again for each single-page-app route after a navigation.
+ */
+let reportINP: (() => void) | undefined;
+
+function trackINP(c: Client, traceId: string): void {
+  if (typeof PerformanceObserver === "undefined" || !PerformanceObserver.supportedEntryTypes?.includes("event")) return;
+  let worst = new Map<number, { duration: number; name: string; start: number }>(); // per interaction id
+  let page = location.pathname;
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries() as (PerformanceEntry & { interactionId?: number })[]) {
+        if (!e.interactionId) continue;
+        const cur = worst.get(e.interactionId);
+        if (!cur || e.duration > cur.duration) worst.set(e.interactionId, { duration: e.duration, name: e.name, start: e.startTime });
+        if (worst.size > 500) worst.delete(worst.keys().next().value as number);
+      }
+    }).observe({ type: "event", buffered: true, durationThreshold: 16 } as PerformanceObserverInit);
+  } catch { return; }
+  const send = () => {
+    if (!worst.size) return;
+    const all = [...worst.values()].sort((a, b) => b.duration - a.duration);
+    const inp = all[Math.min(all.length - 1, Math.floor(all.length / 50))];
+    const origin = performance.timeOrigin / 1000;
+    c.captureSpan({ op: `ui.interaction.${inp.name}`, description: inp.name, traceId: c.store.isolation().traceId || traceId, transaction: page,
+      startTimestamp: origin + inp.start / 1000, endTimestamp: origin + (inp.start + inp.duration) / 1000,
+      measurements: { inp: { value: Math.round(inp.duration), unit: "millisecond" } } });
+    worst = new Map();
+  };
+  // a route change reports the previous route's INP and starts counting for the new one
+  reportINP = () => { send(); page = location.pathname; };
+  addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") send(); });
+  addEventListener("pagehide", send);
 }
 
 /** Single-page-app navigations: a new trace and a "navigation" transaction for each route change. */
@@ -302,6 +349,7 @@ export function navigationTracer(c: Client): (from: string, to: string) => void 
     const cur = c.store.current();
     // A route change ends the page load (with its timing spans) or the previous navigation.
     if (finishPageLoad) { finishPageLoad(); finishPageLoad = undefined; }
+    reportINP?.();
     if (cur.span && cur.span.endTimestamp === undefined) cur.span.end();
     const iso = c.store.isolation();
     iso.traceId = undefined;

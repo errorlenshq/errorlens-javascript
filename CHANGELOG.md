@@ -2,6 +2,12 @@
 
 All three packages (`@errorlenshq/core`, `@errorlenshq/node`, `@errorlenshq/browser`) share one version.
 
+## Unreleased
+
+- Browser: web vitals (LCP, FCP, CLS, TTFB) are sent as standard `measurements` on the page-load transaction, so ErrorLens shows them under Performance → Web vitals.
+- Browser: Interaction to Next Paint (INP) is measured and sent when the visitor leaves the page, or changes route in a single-page app, as a span for that page.
+- Core: `transaction.setMeasurement(name, value, unit)` and `client.captureSpan(…)` for standalone spans.
+
 ## 1.0.4
 
 - Browser: reports that can't be sent because of the network (offline, a dropped mobile or HTTP/3 connection) are kept in `localStorage` (up to 30, for 24 hours) and sent 30 seconds later, when the browser is back online, or on the next page load. `offlineQueue: false` turns this off.

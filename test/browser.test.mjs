@@ -24,6 +24,7 @@ test("browser SDK in Chrome", { skip: !CHROME && "no Chrome found (set CHROME_PA
   ErrorLens.setUser({ id: "u1" });
 </script></head><body>
 <button id="buy" class="btn primary" data-testid="buy-button">Buy</button>
+<button id="slow">Slow</button>
 <script>
   document.getElementById("buy").addEventListener("click", async () => {
     await fetch("/api/data?token=secret");
@@ -31,6 +32,7 @@ test("browser SDK in Chrome", { skip: !CHROME && "no Chrome found (set CHROME_PA
     console.log("checkout started", { step: 1 });
     setTimeout(() => { throw new TypeError("checkout exploded"); }, 0);
   });
+  document.getElementById("slow").addEventListener("click", () => { const t = performance.now(); while (performance.now() - t < 120) {} });
   window.rejectSoon = () => Promise.reject(new Error("rejected in page"));
   window.extensionError = () => {
     const e = new Error("from an extension");
@@ -101,6 +103,22 @@ test("browser SDK in Chrome", { skip: !CHROME && "no Chrome found (set CHROME_PA
     assert.ok(pl.spans.some((s) => s.op === "browser" && s.description === "request"), "navigation timing spans");
     assert.ok(pl.spans.some((s) => s.op === "resource.script"), "resource spans");
     assert.ok(pl.spans.some((s) => s.op === "http.client" && /\/api\/data$/.test(s.description)), "fetch span");
+    // web vitals are standard measurements
+    assert.ok(pl.measurements.ttfb.value >= 0 && pl.measurements.ttfb.unit === "millisecond", "ttfb measurement");
+    // the click can end the page load before headless Chrome has painted, so FCP may be missing here
+    if (pl.measurements.fcp) assert.ok(pl.measurements.fcp.value > 0, "fcp measurement");
+    assert.equal(pl.contexts.trace.data?.ttfb_ms, undefined);
+
+    // a slow click: its Interaction to Next Paint is sent as a span when the visitor leaves
+    await tab.click("#slow");
+    await new Promise((r) => setTimeout(r, 300));
+    await tab.goto("about:blank");
+    assert.ok(await ingest.waitFor(() => ingest.items("span").some((s) => s.measurements?.inp), 4000), "INP span");
+    const inp = ingest.items("span").find((s) => s.measurements?.inp);
+    assert.ok(inp.measurements.inp.value >= 100, `INP ${inp.measurements.inp.value}ms`);
+    assert.equal(inp.data.transaction, "/checkout");
+    assert.equal(inp.release, "web@1.0.0");
+    assert.match(inp.op, /^ui\.interaction\./);
 
     assert.deepEqual(pageErrors, [], "the SDK itself logged no errors");
   } finally {

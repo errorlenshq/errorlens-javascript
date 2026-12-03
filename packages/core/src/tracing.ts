@@ -81,11 +81,18 @@ export class Span {
 export class Transaction extends Span {
   private spans: Span[] = [];
   private dropped = 0;
+  /** Web vitals and other numbers measured during the transaction, e.g. lcp in milliseconds. */
+  measurements: Record<string, { value: number; unit: string }> = {};
 
   constructor(op: string, name: string, traceId: string | undefined, parentSpanId: string | undefined, sampled: boolean,
               private readonly onEnd: (tx: Transaction) => void, startTimestamp?: number) {
     super(op, name, traceId || uuid4(), parentSpanId, sampled, undefined, startTimestamp);
     (this as { transaction: Transaction }).transaction = this;
+  }
+
+  setMeasurement(name: string, value: number, unit: "millisecond" | "" = "millisecond"): this {
+    if (Number.isFinite(value) && value >= 0) this.measurements[name] = { value, unit };
+    return this;
   }
 
   _childEnded(span: Span): void {
@@ -108,6 +115,7 @@ export class Transaction extends Span {
       type: "transaction", event_id: uuid4(), transaction: this.name, start_timestamp: this.startTimestamp,
       timestamp: this.endTimestamp ?? now(), contexts: { trace }, spans: this.spans.map((s) => s.toJSON()),
     };
+    if (Object.keys(this.measurements).length) event.measurements = this.measurements;
     if (this.dropped) event.extra = { dropped_spans: this.dropped };
     return event;
   }

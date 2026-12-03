@@ -237,6 +237,27 @@ export class Client {
     }
   }
 
+  /**
+   * Sends a standalone span, such as the Interaction to Next Paint the browser SDK measures when the
+   * visitor leaves a page. transaction is the page it belongs to.
+   */
+  captureSpan(span: { op: string; description: string; startTimestamp: number; endTimestamp: number; traceId: string; transaction: string;
+    measurements?: Record<string, { value: number; unit: string }> }): void {
+    if (!this.active) return;
+    try {
+      const payload: Record<string, unknown> = {
+        span_id: spanId(), trace_id: span.traceId, op: span.op, description: this.scrubber.string(span.description),
+        start_timestamp: span.startTimestamp, timestamp: span.endTimestamp, status: "ok",
+        environment: this.options.environment, data: { transaction: this.scrubber.string(span.transaction) },
+      };
+      if (this.options.release) payload.release = this.options.release;
+      if (span.measurements) payload.measurements = span.measurements;
+      this.send([[{ type: "span" }, JSON.stringify(payload)]]);
+    } catch (e) {
+      if (this.options.debug) console.warn("[ErrorLens] Could not send span", e);
+    }
+  }
+
   // --- breadcrumbs ------------------------------------------------------------------------
 
   addBreadcrumb(crumb: Breadcrumb, hint?: Record<string, unknown>): void {
