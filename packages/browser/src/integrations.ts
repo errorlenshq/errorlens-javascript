@@ -290,6 +290,10 @@ export function instrumentPageLoad(c: Client): void {
       const span = tx.startChild(`resource.${r.initiatorType}`, stripQuery(r.name));
       (span as { startTimestamp: number }).startTimestamp = origin + r.startTime / 1000;
       if (r.transferSize) span.setData("http.response_transfer_size", r.transferSize);
+      if (r.decodedBodySize) span.setData("http.decoded_response_content_length", r.decodedBodySize);
+      // Chrome says whether the file held up the first paint; ErrorLens reports slow ones as render-blocking
+      const blocking = (r as PerformanceResourceTiming & { renderBlockingStatus?: string }).renderBlockingStatus;
+      if (blocking) span.setData("resource.render_blocking_status", blocking);
       span.end(origin + r.responseEnd / 1000);
     }
     for (const [k, v] of Object.entries(vitals)) tx.setMeasurement(k, k === "cls" ? Math.round(v * 10000) / 10000 : Math.round(v), k === "cls" ? "" : "millisecond");

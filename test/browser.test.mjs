@@ -102,6 +102,8 @@ test("browser SDK in Chrome", { skip: !CHROME && "no Chrome found (set CHROME_PA
     assert.equal(pl.transaction, "/shop");
     assert.ok(pl.spans.some((s) => s.op === "browser" && s.description === "request"), "navigation timing spans");
     assert.ok(pl.spans.some((s) => s.op === "resource.script"), "resource spans");
+    const script = pl.spans.find((s) => s.op === "resource.script");
+    assert.ok(["blocking", "non-blocking"].includes(script.data?.["resource.render_blocking_status"]), "render-blocking status");
     assert.ok(pl.spans.some((s) => s.op === "http.client" && /\/api\/data$/.test(s.description)), "fetch span");
     // web vitals are standard measurements
     assert.ok(pl.measurements.ttfb.value >= 0 && pl.measurements.ttfb.unit === "millisecond", "ttfb measurement");
