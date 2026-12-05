@@ -227,3 +227,57 @@ test("browser SDK: reports that can't be sent are kept and sent on the next page
     await ingest.close();
   }
 });
+
+test("session replay: buffered until an error, masked by default", { skip: !CHROME && "no Chrome found (set CHROME_PATH)" }, async () => {
+  const { default: puppeteer } = await import("puppeteer-core");
+  const ingest = await fakeServer();
+  const page = (dsn) => `<!doctype html><html><head><script src="/errorlens.min.js"></script>
+<script>
+  window.recordOptions = null;
+  // stands in for rrweb's record(): a full snapshot, then an event every 100 ms
+  function record(options) {
+    window.recordOptions = { maskAllInputs: options.maskAllInputs, maskTextSelector: options.maskTextSelector, blockSelector: options.blockSelector };
+    options.emit({ type: 4, data: { href: location.href, width: 800, height: 600 }, timestamp: Date.now() }, false);
+    options.emit({ type: 2, data: { node: {} }, timestamp: Date.now() }, true);
+    const t = setInterval(() => options.emit({ type: 3, data: { source: 1 }, timestamp: Date.now() }, false), 100);
+    return () => clearInterval(t);
+  }
+  ErrorLens.init({ dsn: ${JSON.stringify(dsn)}, release: "web@1.0.0", replay: { record, sessionSampleRate: 0, onErrorSampleRate: 1 } });
+</script></head><body><button id="boom">Boom</button>
+<script>document.getElementById("boom").addEventListener("click", () => { setTimeout(() => { throw new Error("replayed failure"); }, 0); });</script>
+</body></html>`;
+  const site = http.createServer((req, res) => {
+    if (req.url === "/errorlens.min.js") { res.writeHead(200, { "Content-Type": "text/javascript" }); res.end(readFileSync(bundle)); return; }
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(page(ingest.dsn));
+  });
+  await new Promise((r) => site.listen(0, "127.0.0.1", r));
+  const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox"] });
+  try {
+    const tab = await browser.newPage();
+    await tab.goto(`http://127.0.0.1:${site.address().port}/app`, { waitUntil: "load" });
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(ingest.items("replay_event").length, 0, "nothing is sent before an error");
+    const opts = await tab.evaluate(() => window.recordOptions);
+    assert.equal(opts.maskAllInputs, true);
+    assert.equal(opts.maskTextSelector, "*");
+    assert.match(opts.blockSelector, /img/);
+    await tab.click("#boom");
+    assert.ok(await ingest.waitFor(() => ingest.items("replay_recording").length > 0), "replay sent after the error");
+    const err = ingest.items("event").find((e) => /replayed failure/.test(JSON.stringify(e)));
+    const meta = ingest.items("replay_event")[0];
+    assert.ok(err?.contexts?.replay?.replay_id, "error carries the replay id");
+    assert.equal(meta.replay_id, err.contexts.replay.replay_id);
+    assert.deepEqual(meta.error_ids, [err.event_id]);
+    assert.equal(meta.segment_id, 0);
+    const [head, body] = ingest.items("replay_recording")[0].split("\n");
+    assert.equal(head, '{"segment_id":0}');
+    const events = JSON.parse(body);
+    assert.equal(events[0].type, 4);
+    assert.ok(events.some((e) => e.type === 2), "starts with a full snapshot");
+  } finally {
+    await browser.close();
+    site.close();
+    await ingest.close();
+  }
+});

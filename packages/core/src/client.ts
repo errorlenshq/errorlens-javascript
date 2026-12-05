@@ -379,6 +379,11 @@ export class Client {
 
   // --- sending ----------------------------------------------------------------------------
 
+  /** Sends envelope items as they are (used by session replay). */
+  sendItems(items: Item[]): void {
+    if (this.active) this.send(items);
+  }
+
   private send(items: Item[], eventId?: string): void {
     if (!this.dsn || !this.options.transport) return;
     if (Date.now() < this.disabledUntil || this.pending.size >= this.options.maxQueueSize!) {

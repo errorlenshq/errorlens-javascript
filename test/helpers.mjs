@@ -19,7 +19,7 @@ export function parseEnvelope(text) {
     const start = end + 1;
     const stop = h.length !== undefined ? start + h.length : (buf.indexOf(10, start) < 0 ? buf.length : buf.indexOf(10, start));
     const body = buf.subarray(start, stop).toString();
-    items.push({ header: h, payload: h.type === "statsd" ? body : JSON.parse(body) });
+    items.push({ header: h, payload: h.type === "statsd" || h.type === "replay_recording" ? body : JSON.parse(body) });
     pos = stop;
   }
   return { header, items };

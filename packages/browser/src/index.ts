@@ -10,6 +10,9 @@ import {
   instrumentPageLoad, instrumentXhr, navigationTracer,
 } from "./integrations.js";
 import { browserTransport, setOfflineQueue, startQueue } from "./transport.js";
+import { startReplay, type ReplayOptions } from "./replay.js";
+
+export type { ReplayOptions } from "./replay.js";
 
 export * from "@errorlenshq/core";
 export const VERSION = "1.0.4";
@@ -23,6 +26,8 @@ export interface BrowserOptions extends Options {
   denyUrls?: (string | RegExp)[];
   /** Keep reports that couldn't be sent (offline, flaky network) in localStorage and send them later. Default true. */
   offlineQueue?: boolean;
+  /** Session replay: `{ record }` from rrweb, with sample rates. Off without it. */
+  replay?: ReplayOptions;
 }
 
 const EXTENSION = /^(?:chrome|moz|safari(?:-web)?|ms-browser)-extension:\/\/|^webkit-masked-url:/;
@@ -123,6 +128,7 @@ export function init(options: BrowserOptions = {}): Client {
     // Reports an earlier page couldn't send (offline, a dropped connection) go out once this page has loaded.
     setOfflineQueue(opts.offlineQueue !== false);
     if (opts.offlineQueue !== false && opts.transport === browserTransport) startQueue();
+    if (opts.replay) startReplay(client, opts.replay, browserContexts);
     // Send what is queued when the tab is hidden or closed (keepalive lets it finish).
     addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void client.flush(0); });
   }
