@@ -200,3 +200,33 @@ export async function close(timeoutMs?: number): Promise<boolean> {
   carrier.client = undefined;
   return ok;
 }
+
+// --- metrics ---------------------------------------------------------------------------------
+
+type Tags = Record<string, unknown>;
+/** Custom metrics: counters, gauges and distributions with tags, sent every 10 seconds. */
+export const metrics = {
+  /** Adds to a counter (orders placed, emails sent). */
+  increment(name: string, value = 1, options: { unit?: string; tags?: Tags } = {}): void {
+    active()?.captureMetric("c", name, value, options.unit, options.tags);
+  },
+  /** Records the current value of something (queue depth, open connections). */
+  gauge(name: string, value: number, options: { unit?: string; tags?: Tags } = {}): void {
+    active()?.captureMetric("g", name, value, options.unit, options.tags);
+  },
+  /** Records a value whose spread matters (latencies, sizes): queried with percentiles. */
+  distribution(name: string, value: number, options: { unit?: string; tags?: Tags } = {}): void {
+    active()?.captureMetric("d", name, value, options.unit, options.tags);
+  },
+  /** Times a function in milliseconds as a distribution; works with async functions. */
+  timing<T>(name: string, fn: () => T, options: { tags?: Tags } = {}): T {
+    const start = Date.now();
+    const done = () => metrics.distribution(name, Date.now() - start, { unit: "millisecond", tags: options.tags });
+    const result = fn();
+    if (result && typeof (result as { then?: unknown }).then === "function") {
+      return (result as unknown as Promise<unknown>).finally(done) as unknown as T;
+    }
+    done();
+    return result;
+  },
+};

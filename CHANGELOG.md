@@ -7,6 +7,7 @@ All three packages (`@errorlenshq/core`, `@errorlenshq/node`, `@errorlenshq/brow
 - Browser: web vitals (LCP, FCP, CLS, TTFB) are sent as standard `measurements` on the page-load transaction, so ErrorLens shows them under Performance → Web vitals.
 - Browser: Interaction to Next Paint (INP) is measured and sent when the visitor leaves the page, or changes route in a single-page app, as a span for that page.
 - Browser: resource spans carry the decoded size and Chrome's render-blocking status, so ErrorLens can point out large and render-blocking files.
+- Custom metrics: `metrics.increment()`, `gauge()`, `distribution()` and `timing()`, with tags. Values are added up in memory and sent every 10 seconds (and when the page is hidden).
 - Core: `transaction.setMeasurement(name, value, unit)` and `client.captureSpan(…)` for standalone spans.
 
 ## 1.0.4

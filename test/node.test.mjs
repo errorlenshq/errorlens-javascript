@@ -222,3 +222,19 @@ test("serverless wrapper sends before returning", async () => {
   assert.equal(ev.tags.invocation, "2", "tags from one invocation do not leak into another");
   assert.deepEqual(srv.items("transaction").map((t) => `${t.transaction} ${t.contexts.trace.status}`), ["orders ok", "orders internal_error"]);
 });
+
+test("custom metrics are added up and sent as statsd lines", async () => {
+  const srv = await fakeServer();
+  const r = await runFixture("metrics.mjs", { ERRORLENS_DSN: srv.dsn });
+  await srv.close();
+  assert.equal(r.code, 0, r.stderr);
+  const lines = srv.items("statsd").join("\n").split("\n");
+  assert.equal(lines.length, 5, lines.join("\n"));
+  const by = Object.fromEntries(lines.map((l) => [l.split("@")[0], l]));
+  assert.match(by["orders.placed"], /^orders\.placed@none:3\|c\|#environment:test,plan:pro,release:app@1\.2\.3\|T\d+$/);
+  assert.match(by["queue.depth"], /@none:3:3:5:8:2\|g\|/);
+  assert.match(by["checkout.latency"], /@millisecond:120\.5:80\|d\|/);
+  assert.match(by.logins, /api_key:\[Filtered\]/);
+  assert.ok(by.logins.includes("note:a\\u{2c}b\\u{7c}c"), by.logins);
+  assert.match(by["import.run"], /@millisecond:\d+\|d\|/);
+});

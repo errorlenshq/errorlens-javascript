@@ -310,6 +310,56 @@ export class Client {
     if (batch.length) this.send([[{ type: "log", item_count: batch.length }, JSON.stringify({ items: batch })]]);
   }
 
+  // --- metrics ---------------------------------------------------------------------------
+
+  private metricBuckets = new Map<string, { kind: "c" | "g" | "d"; line: string; tags: string; ts: number; value: number[] }>();
+  private metricTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Adds a metric value; values are added up in memory and sent every 10 seconds. */
+  captureMetric(kind: "c" | "g" | "d", name: string, value: number, unit = "none", tags: Record<string, unknown> = {}): void {
+    if (!this.active || typeof value !== "number" || !Number.isFinite(value)) return;
+    let clean = String(name).replace(/[^a-zA-Z0-9_.\-/]/g, "_").slice(0, 150);
+    if (!/^[a-zA-Z]/.test(clean)) clean = ("m" + clean).slice(0, 150);
+    const u = String(unit || "none").replace(/[^a-zA-Z0-9_]/g, "").slice(0, 15) || "none";
+    const all: Record<string, unknown> = {};
+    if (this.options.release) all.release = this.options.release;
+    if (this.options.environment) all.environment = this.options.environment;
+    Object.assign(all, tags);
+    const pairs: string[] = [];
+    for (const [k0, v] of Object.entries(all)) {
+      const k = k0.replace(/[^a-zA-Z0-9_.\-/]/g, "_").slice(0, 32);
+      if (!k || v === undefined || v === null) continue;
+      const val = this.scrubber.sensitiveKey(k) ? "[Filtered]" : truncate(this.scrubber.string(String(v)), 200);
+      pairs.push(`${k}:${val.replace(/[\\\n\r\t,|]/g, (c) => ({ "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", ",": "\\u{2c}", "|": "\\u{7c}" })[c] as string)}`);
+    }
+    pairs.sort();
+    const tagPart = pairs.length ? `|#${pairs.slice(0, 10).join(",")}` : "";
+    const ts = Math.floor(Date.now() / 10000) * 10;
+    const key = `${kind}|${clean}@${u}${tagPart}|${ts}`;
+    let b = this.metricBuckets.get(key);
+    if (!b) {
+      if (this.metricBuckets.size >= 5000) return;
+      b = { kind, line: `${clean}@${u}`, tags: tagPart, ts, value: kind === "c" ? [0] : kind === "g" ? [value, value, value, 0, 0] : [] };
+      this.metricBuckets.set(key, b);
+    }
+    if (kind === "c") b.value[0] += value;
+    else if (kind === "g") b.value = [value, Math.min(b.value[1], value), Math.max(b.value[2], value), b.value[3] + value, b.value[4] + 1];
+    else if (b.value.length < 10000) b.value.push(value);
+    if (!this.metricTimer) {
+      this.metricTimer = setTimeout(() => this.flushMetrics(), 10000);
+      (this.metricTimer as { unref?: () => void }).unref?.();
+    }
+  }
+
+  flushMetrics(): void {
+    if (this.metricTimer) clearTimeout(this.metricTimer);
+    this.metricTimer = undefined;
+    const buckets = Array.from(this.metricBuckets.values());
+    this.metricBuckets.clear();
+    const lines = buckets.map((b) => `${b.line}:${b.value.join(":")}|${b.kind}${b.tags}|T${b.ts}`);
+    for (let i = 0; i < lines.length; i += 1000) this.send([[{ type: "statsd" }, lines.slice(i, i + 1000).join("\n")]]);
+  }
+
   // --- cron check-ins ---------------------------------------------------------------------
 
   captureCheckIn(slug: string, status: "in_progress" | "ok" | "error", checkInId?: string, duration?: number, config?: MonitorConfig): string | undefined {
@@ -355,11 +405,12 @@ export class Client {
   }
 
   /** True while anything is queued or buffered. */
-  hasPending(): boolean { return this.pending.size > 0 || this.logs.length > 0; }
+  hasPending(): boolean { return this.pending.size > 0 || this.logs.length > 0 || this.metricBuckets.size > 0; }
 
   /** Resolves true once everything queued is sent, or false after timeoutMs. */
   async flush(timeoutMs = 2000): Promise<boolean> {
     this.flushLogs();
+    this.flushMetrics();
     const all = Promise.all(Array.from(this.pending)).then(() => true);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<boolean>((r) => { timer = setTimeout(() => r(false), timeoutMs); });

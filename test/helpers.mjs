@@ -7,12 +7,20 @@ import { fileURLToPath } from "node:url";
 export const KEY = "testkey123";
 
 export function parseEnvelope(text) {
-  const lines = text.split("\n");
-  const header = JSON.parse(lines[0]);
+  const buf = Buffer.from(text);
+  let pos = buf.indexOf(10);
+  const header = JSON.parse(buf.subarray(0, pos).toString());
   const items = [];
-  for (let i = 1; i + 1 < lines.length; i += 2) {
-    if (!lines[i]) break;
-    items.push({ header: JSON.parse(lines[i]), payload: JSON.parse(lines[i + 1]) });
+  while (pos >= 0 && pos + 1 < buf.length) {
+    const end = buf.indexOf(10, pos + 1);
+    const line = buf.subarray(pos + 1, end < 0 ? buf.length : end).toString();
+    if (!line) break;
+    const h = JSON.parse(line);
+    const start = end + 1;
+    const stop = h.length !== undefined ? start + h.length : (buf.indexOf(10, start) < 0 ? buf.length : buf.indexOf(10, start));
+    const body = buf.subarray(start, stop).toString();
+    items.push({ header: h, payload: h.type === "statsd" ? body : JSON.parse(body) });
+    pos = stop;
   }
   return { header, items };
 }
